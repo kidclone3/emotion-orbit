@@ -4,6 +4,7 @@ import { bubbleSlotFor } from './bubble-layout.js'
 import { deriveBubbleControls } from './bubble-controls.js'
 import { createPiChatClient } from './pi-chat.js'
 import { createStoryEncounter } from './story-encounter.js'
+import { createOptionalAloneVisual } from './optional-alone-visual.js'
 
 const SAFETY_EXIT_COPY = 'This role-play needs to stop here. If you may act on thoughts of harming yourself now, contact local emergency services or a trusted person who can stay with you.'
 const OPENING_COPY = "I'm Alone, a fictional AI-driven character. I can listen to one story without deciding what it means for you. What moment is still following you?"
@@ -80,6 +81,10 @@ app.innerHTML = `
 
 const $ = (selector) => document.querySelector(selector)
 const experience = $('.bubble-experience')
+const aloneVisual = createOptionalAloneVisual({
+  search: location.search,
+  mount: experience,
+})
 const bubbleStage = $('#bubble-stage')
 const storyForm = $('#story-form')
 const storyInput = $('#story-input')
@@ -141,8 +146,9 @@ function stageCopy() {
 }
 
 function syncControls(note) {
+  const encounterState = encounter.getState()
   const controls = deriveBubbleControls({
-    closed: encounter.getState().closed,
+    closed: encounterState.closed,
     turnStatus,
     localOnly,
     sessionBroken,
@@ -150,6 +156,11 @@ function syncControls(note) {
   })
 
   experience.dataset.turnStatus = turnStatus
+  aloneVisual.sync({
+    stage: encounterState.stage,
+    closed: encounterState.closed,
+    turnStatus,
+  })
   storyForm.hidden = controls.composerHidden
   storyForm.setAttribute('aria-busy', String(!controls.stopHidden))
   resetButton.textContent = controls.resetLabel
