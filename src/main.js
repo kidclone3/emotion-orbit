@@ -1,115 +1,168 @@
 import './style.css'
-import { analyzeEmotionMessage, EMOTIONS, EMOTION_ORDER } from './emotions.js'
-import {
-  createChatSession,
-  createCompletionAnnouncer,
-  isChatInFlight,
-} from './chat-session.js'
-import { bridgeSupportsChat, resolveBridgeConfig } from './bridge-config.js'
-import { createPiChatClient } from './pi-chat.js'
+import { EMOTIONS } from './emotions.js'
 import { resolveInitialQuality } from './render-policy.js'
-import {
-  createSafeLiquidExperience,
-  createStaticLiquidExperience,
-} from './safe-liquid-experience.js'
+import { createForestEncounter } from './forest-encounter.js'
+import { ForestGuideLayer } from './forest-guide.js'
+import { isGuideActionAvailable, presentationForEncounterState } from './forest-guide-actions.js'
+import { createForestGuideState } from './forest-guide-state.js'
+import { createForestResetCoordinator } from './forest-reset.js'
+import { createForestWorldState } from './forest-world-state.js'
 import { probeWebGLCapability } from './webgl-capability.js'
 
-const bridgeConfig = resolveBridgeConfig({
-  chatEnabled: import.meta.env.VITE_CHAT_ENABLED === 'true',
-  pageLocation: location,
-})
-const localOnly = !bridgeSupportsChat(bridgeConfig)
-const productThesis = localOnly
-  ? 'Explore the field through the emotion controls. Chat is disabled in this static build.'
-  : 'Describe a feeling. Pi responds, and the field translates your words into color and motion.'
-const initialBridgeLabel = localOnly
-  ? 'Static visual mode'
-  : 'Pi connecting'
-const initialConversation = localOnly
-  ? '<article class="chat-message is-field"><span>Field</span><p>What is moving through you?</p></article>'
-  : '<article class="chat-message is-assistant"><span>Pi</span><p>What is moving through you?</p></article>'
+const encounter = createForestEncounter()
+const guideState = createForestGuideState()
+const opening = encounter.getOpening()
+const STAGES = ['story', 'question-one', 'question-two', 'discovery', 'ending']
+const OPENING_VISUAL = {
+  ...EMOTIONS.wonder,
+  primary: '#315f4d',
+  accent: '#d0b56e',
+  background: '#020705',
+  glow: '#5abf8c',
+  energy: 0.38,
+  flowSpeed: 0.12,
+  pulseRate: 0.16,
+  orbit: 0.34,
+  aperture: 0.58,
+}
+const STAGE_COPY = {
+  story: {
+    label: 'Your story',
+    placeholder: 'Tell Alone what was on your mind…',
+    note: 'Begin anywhere. The forest responds without deciding what your story means.',
+  },
+  'question-one': {
+    label: 'First guided question',
+    placeholder: 'Answer in your own words…',
+    note: 'The forest has chosen one response pattern. Your words stay in this session.',
+  },
+  'question-two': {
+    label: 'Second guided question',
+    placeholder: 'Notice what changes, then answer…',
+    note: 'One final question before the forest reveals what is waiting.',
+  },
+  discovery: {
+    label: 'Your response to the discovery',
+    placeholder: 'Speak, watch, touch, or keep walking…',
+    note: 'This is the last response. The path will close after you choose what to do.',
+  },
+  ending: {
+    label: 'Encounter complete',
+    placeholder: 'This encounter has ended.',
+    note: 'Nothing from this encounter is saved after the session ends.',
+  },
+}
 
 const app = document.querySelector('#app')
 app.innerHTML = `
-<main class="experience" data-emotion="wonder">
+<main class="experience" data-emotion="wonder" data-encounter-stage="story" data-forest-pattern="opening" data-forest-motion="breathe" data-forest-shape="open">
   <header class="topbar">
     <div class="brand" aria-label="Emotion Orbit">
       <span class="brand-mark" aria-hidden="true"></span>
       <span>EMOTION ORBIT</span>
     </div>
-    <div class="service-cluster"${localOnly ? ' hidden' : ''}>
-      <div class="status" id="bridge-status" role="status" aria-live="polite">
-        <span class="status-dot" id="bridge-dot" aria-hidden="true"></span>
-        <span>${initialBridgeLabel}</span>
-      </div>
-      <button class="text-control" id="reconnect-button" type="button"${localOnly ? ' hidden' : ''}>Reconnect</button>
+    <div class="session-tools">
+      <p class="session-mark">ONE SESSION <span aria-hidden="true">·</span> ONE PATH</p>
+      <button class="reset-control" id="reset-encounter" type="button">Reset encounter</button>
     </div>
   </header>
+
   <section class="copy" aria-labelledby="main-title">
-    <h1 id="main-title">Let feeling <em>take form.</em></h1>
-    <p class="product-thesis">${productThesis}</p>
-    <p class="intro" id="emotion-copy">${EMOTIONS.wonder.copy}</p>
-    <p class="field-transition" id="field-transition">Field resting in wonder.</p>
-    <section class="chat-panel" aria-label="${localOnly ? 'Local emotion field' : 'Conversation with Pi'}"${localOnly ? ' hidden' : ''}>
-      <div class="chat-log" id="chat-log" role="log" aria-live="off">
-        ${initialConversation}
+    <p class="chapter-label">CHAPTER I <span aria-hidden="true">/</span> THE HIDDEN FOREST</p>
+    <h1 id="main-title">The forest makes room <em>for what you bring.</em></h1>
+    <p class="product-thesis">A brief encounter shaped by one story, two questions, and what the path chooses to reveal.</p>
+    <p class="intro" id="emotion-copy">Alone walks beside you as a guide. It will not tell you what you feel.</p>
+
+    <div class="encounter-status" aria-label="Encounter progress">
+      <p class="field-transition" id="field-transition">The path is waiting.</p>
+      <ol class="stage-track" id="stage-track">
+        <li data-stage="story" class="is-current"><span>01</span> Story</li>
+        <li data-stage="question-one"><span>02</span> Listen</li>
+        <li data-stage="question-two"><span>03</span> Notice</li>
+        <li data-stage="discovery"><span>04</span> Discover</li>
+        <li data-stage="ending"><span>05</span> Leave</li>
+      </ol>
+    </div>
+
+    <aside class="world-event" id="world-event" aria-live="polite">
+      <span>THE FOREST <b>· OPENING</b></span>
+      <p>Mist moves between roots that have not chosen where to grow.</p>
+    </aside>
+
+    <section class="chat-panel" aria-label="Guided encounter in the hidden forest">
+      <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-relevant="additions">
+        <article class="chat-message is-guide"><span>${opening.speaker}</span><p>${opening.text}</p></article>
       </div>
       <form class="mood-form" id="chat-form">
-        <label class="sr-only" for="chat-input">Describe what you feel</label>
+        <label class="prompt-label" id="input-label" for="chat-input">${STAGE_COPY.story.label}</label>
         <div class="input-row">
-          <textarea id="chat-input" name="message" rows="1" maxlength="2000" placeholder="Describe what you feel…" required></textarea>
-          <button id="send-button" type="submit">Send</button>
+          <textarea id="chat-input" name="message" rows="2" maxlength="2000" aria-describedby="form-note" placeholder="${STAGE_COPY.story.placeholder}" required></textarea>
+          <button id="send-button" type="submit"><span>Continue</span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 13 13 3M6 3h7v7"/></svg></button>
         </div>
-        <div class="chat-actions" id="chat-actions" aria-label="Response controls" hidden>
-          <button class="text-control" id="stop-button" type="button" hidden>Stop response</button>
-          <button class="text-control" id="retry-button" type="button" hidden>Retry last message</button>
-        </div>
-        <p class="form-note" id="form-note" role="status" aria-live="polite">${localOnly ? 'The local field is ready.' : 'Connecting to Pi.'} Visual readings are interpretive, not diagnostic.</p>
+        <p class="form-note" id="form-note" role="status" aria-live="polite">${STAGE_COPY.story.note}</p>
       </form>
     </section>
   </section>
+
   <div class="scene-wrap" id="scene-wrap" aria-hidden="true">
     <div class="scene" id="scene"></div>
-
+    <div class="forest-world">
+      <div class="moon-haze"></div>
+      <div class="path-glow"></div>
+      <div class="fog fog-one"></div>
+      <div class="fog fog-two"></div>
+      <div class="fireflies">
+        ${Array.from({ length: 12 }, (_, index) => `<i style="--i:${index}"></i>`).join('')}
+      </div>
+      <div class="discovery-shape"><i></i><b></b></div>
+    </div>
   </div>
-  <p class="render-status" id="render-status" role="status" aria-live="polite" hidden></p>
-  <nav class="emotion-nav" aria-label="Select an emotional state">
-    ${EMOTION_ORDER.map((key) => `
-      <button class="emotion-button${key === 'wonder' ? ' is-active' : ''}" type="button" data-emotion="${key}" aria-pressed="${key === 'wonder'}" style="--swatch:${EMOTIONS[key].primary}">
-        <span class="emotion-index">${EMOTIONS[key].number}</span><span>${EMOTIONS[key].label}</span>
-      </button>`).join('')}
-  </nav>
+  <div class="guide-layer" id="guide-layer">
+    <div class="guide-stage" id="guide-stage" aria-hidden="true"></div>
+    <button class="guide-action-target" id="guide-action-target" type="button" aria-label="Offer your light to Alone" disabled hidden></button>
+  </div>
 
+  <aside class="discovery-card" id="discovery-card" aria-live="polite" hidden>
+    <p id="discovery-kind">A PRESENCE IN THE FOREST</p>
+    <h2 id="discovery-name">The Watcher</h2>
+    <div class="discovery-rule" aria-hidden="true"></div>
+    <p id="discovery-text"></p>
+    <button class="world-action" id="world-action" type="button" disabled>
+      <span class="world-action-mark" aria-hidden="true"></span>
+      <span><b>Offer your light</b><small>Press L · tap Alone · or choose here</small></span>
+    </button>
+  </aside>
+
+  <p class="render-status" id="render-status" role="status" aria-live="polite" hidden></p>
   <p class="sr-only" id="emotion-announcement" aria-live="polite"></p>
-  <p class="sr-only" id="pi-announcement" aria-live="polite"></p>
+  <p class="sr-only" id="world-action-status" role="status" aria-live="assertive"></p>
 </main>`
 
 const $ = (selector) => document.querySelector(selector)
 const experience = $('.experience')
 const sceneMount = $('#scene')
 const sceneWrap = $('#scene-wrap')
+const guideLayer = $('#guide-layer')
+const guideMount = $('#guide-stage')
+const guideActionTarget = $('#guide-action-target')
 const emotionCopy = $('#emotion-copy')
 const fieldTransition = $('#field-transition')
 const announcement = $('#emotion-announcement')
-const piAnnouncement = $('#pi-announcement')
 const formNote = $('#form-note')
 const chatForm = $('#chat-form')
 const chatInput = $('#chat-input')
 const chatLog = $('#chat-log')
 const chatSubmit = $('#send-button')
-const chatActions = $('#chat-actions')
-const stopButton = $('#stop-button')
-const retryButton = $('#retry-button')
-const reconnectButton = $('#reconnect-button')
-const bridgeStatus = $('#bridge-status span:last-child')
-const bridgeDot = $('#bridge-dot')
+const inputLabel = $('#input-label')
 const renderStatus = $('#render-status')
-const completionAnnouncer = createCompletionAnnouncer({
-  schedule: requestAnimationFrame,
-  publish: (message) => {
-    piAnnouncement.textContent = message
-  },
-})
+const worldEvent = $('#world-event')
+const discoveryCard = $('#discovery-card')
+const discoveryKind = $('#discovery-kind')
+const discoveryName = $('#discovery-name')
+const discoveryText = $('#discovery-text')
+const worldAction = $('#world-action')
+const worldActionStatus = $('#world-action-status')
+const resetControl = $('#reset-encounter')
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
 const params = new URLSearchParams(location.search)
 const requestedQuality = ['low', 'balanced', 'high'].includes(params.get('quality'))
@@ -124,54 +177,82 @@ const quality = resolveInitialQuality({
 const seedValue = Number(params.get('seed'))
 const seed = Number.isFinite(seedValue) && params.has('seed') ? seedValue : 17
 
+guideMount.addEventListener('guideassetstatus', (event) => {
+  if (event.detail.status === 'fallback') showRenderStatus('fallback', event.detail.message)
+})
+
 function showRenderStatus(status, message) {
   renderStatus.hidden = false
   renderStatus.dataset.status = status
   renderStatus.textContent = message
 }
 
-sceneMount.addEventListener('liquidstatus', (event) => {
-  showRenderStatus(event.detail.status, event.detail.message)
+sceneMount.addEventListener('foreststatus', (event) => {
+  if (event.detail.status === 'fallback') showRenderStatus('fallback', event.detail.message)
 })
 
-function renderStaticFallback() {
-  experience.classList.add('is-fallback')
-  sceneMount.innerHTML = '<div class="static-orbit" aria-hidden="true"></div>'
-  showRenderStatus(
-    'fallback',
-    'Visual field is using a static fallback. Emotion controls and local color changes still work.',
-  )
-}
-
-const webglCapability = probeWebGLCapability()
-let liquid
-if (!webglCapability.supported) {
-  renderStaticFallback()
-  liquid = createStaticLiquidExperience()
-} else {
-  try {
-    const { LiquidExperience } = await import('./liquid-experience.js')
-    liquid = createSafeLiquidExperience({
-      create: () => new LiquidExperience({
-        mount: sceneMount,
-        initialVisual: EMOTIONS.wonder,
-        reduceMotion: reduceMotion,
-        baseline: params.get('view') === 'no-post',
-        quality,
-        seed,
-      }),
-      onFailure: renderStaticFallback,
-    })
-  } catch {
-    renderStaticFallback()
-    liquid = createStaticLiquidExperience()
+function createStaticForestExperience() {
+  const worldState = createForestWorldState()
+  return {
+    ready: Promise.resolve(false),
+    worldState,
+    setWorld: (world, options) => worldState.apply(world, options),
+    pulse() {},
+    reset: () => worldState.reset(),
+    scheduleResize() {},
+    setHidden() {},
+    destroy() {},
+    getState: () => ({ renderer: 'static-forest', asset: '/assets/forest/hidden-forest-wide.png', assetStatus: 'fallback', world: worldState.getState() }),
   }
 }
 
-let currentVisualContext = {
-  label: EMOTIONS.wonder.label,
-  primary: EMOTIONS.wonder.primary,
-  accent: EMOTIONS.wonder.accent,
+function renderStaticFallback() {
+  experience.classList.add('is-fallback')
+  sceneMount.innerHTML = '<img class="static-forest-plate" src="/assets/forest/hidden-forest-wide.png" alt="">'
+  showRenderStatus('fallback', 'The forest is using its still-image fallback. The encounter remains available.')
+}
+
+const webglCapability = probeWebGLCapability()
+let forest
+const guide = new ForestGuideLayer({ mount: guideMount, reducedMotion: reduceMotion })
+if (!webglCapability.supported) {
+  renderStaticFallback()
+  forest = createStaticForestExperience()
+} else {
+  try {
+    const { ForestExperience } = await import('./forest-experience.js')
+    forest = new ForestExperience({ mount: sceneMount, reduceMotion, quality, seed })
+  } catch {
+    renderStaticFallback()
+    forest = createStaticForestExperience()
+  }
+}
+
+function syncGuideActionTarget(state = encounter.getState()) {
+  const available = isGuideActionAvailable(state, { lightOffered: guideState.getState().lightOffered })
+  guideActionTarget.hidden = !available
+  guideActionTarget.disabled = !available
+  guideLayer.dataset.actionAvailable = String(available)
+  return available
+}
+
+function offerLight() {
+  const stage = encounter.getState().stage
+  const result = guideState.offerLight(stage)
+  if (!result.accepted) return false
+  guide.offerLight()
+  const currentWorld = forest.getState().world
+  forest.setWorld(currentWorld, { stage, lightOffered: true })
+  syncPresentation(encounter.getState())
+  worldAction.disabled = true
+  worldAction.classList.add('is-complete')
+  worldAction.querySelector('b').textContent = 'Light offered'
+  worldAction.querySelector('small').textContent = 'Alone will carry it beyond this encounter'
+  discoveryText.textContent = result.announcement
+  worldActionStatus.textContent = result.announcement
+  fieldTransition.textContent = 'A light now travels with Alone.'
+  forest.pulse()
+  return true
 }
 
 function setCssPalette(visual) {
@@ -181,334 +262,156 @@ function setCssPalette(visual) {
   document.documentElement.style.setProperty('--emotion-glow', visual.glow)
 }
 
-function applyVisualState(visual, name, source = 'control') {
-  const emotion = EMOTIONS[name]
-  if (!emotion) return
-
-  liquid.setVisual(visual)
-  currentVisualContext = {
-    label: source === 'chat' ? `${emotion.label} blend` : emotion.label,
-    primary: visual.primary,
-    accent: visual.accent,
+function applyVisualState(world, progress) {
+  const baseVisual = EMOTIONS[world.visual]
+  const stageScale = progress.terminal ? 0.28 : 1 + Math.max(0, progress.step - 1) * 0.14
+  const visual = {
+    ...baseVisual,
+    energy: world.sphere.energy * stageScale,
+    flowSpeed: world.sphere.flowSpeed * stageScale,
+    pulseRate: world.sphere.pulseRate * stageScale,
+    foldDepth: baseVisual.foldDepth * stageScale,
+    orbit: baseVisual.orbit * (progress.terminal ? 0.22 : stageScale),
   }
-  experience.dataset.emotion = name
-  setCssPalette(visual)
-  emotionCopy.textContent = emotion.copy
-  fieldTransition.textContent = `Field tuned to ${emotion.label.toLowerCase()}.`
-  announcement.textContent = `${emotion.label} visual state. ${emotion.copy}`
-  document.querySelectorAll('.emotion-button').forEach((button) => {
-    const active = button.dataset.emotion === name
-    button.classList.toggle('is-active', active)
-    button.setAttribute('aria-pressed', String(active))
+
+  forest.setWorld(world, {
+    stage: encounter.getState().stage,
+    lightOffered: guideState.getState().lightOffered,
   })
+  experience.dataset.emotion = world.visual
+  setCssPalette(visual)
+  announcement.textContent = `The forest shifts to ${world.palette}: ${world.motion} motion with ${world.atmosphere.replaceAll('-', ' ')}.`
 }
 
-function selectEmotion(name) {
-  const emotion = EMOTIONS[name]
-  if (!emotion) return
-  applyVisualState(emotion, name)
-  if (localOnly || bridgeOnline) {
-    formNote.textContent = 'Visual readings are interpretive, not diagnostic.'
-  } else {
-    formNote.textContent = withDisclaimer('Local field changed. Pi remains offline.')
-  }
-}
-
-function pulseField() {
-  liquid.pulse()
-}
-
-
-document.querySelectorAll('.emotion-button').forEach((button) => {
-  button.addEventListener('click', () => selectEmotion(button.dataset.emotion))
-})
-
-const BRIDGE_LABELS = {
-  connecting: 'Pi connecting',
-  online: 'Pi online',
-  reconnecting: 'Pi reconnecting',
-  offline: 'Pi offline',
-  'network-error': 'Pi network failure',
-  closed: 'Pi connection closed',
-  'local-only': 'Local field ready · Pi unavailable here',
-}
-
-let bridgeState = localOnly ? 'local-only' : 'connecting'
-let bridgeOnline = false
-let activeAssistantText = null
-let messageSequence = 0
-const chatSession = createChatSession()
-bridgeDot.dataset.status = bridgeState
-
-function nextMessageId() {
-  return `message-${Date.now()}-${messageSequence++}`
-}
-
-function withDisclaimer(message) {
-  return `${message} Visual readings are interpretive, not diagnostic.`
-}
-
-function appendChatMessage(role, text = '') {
+function appendMessage(role, text, authorLabel) {
   const article = document.createElement('article')
   article.className = `chat-message is-${role}`
   const author = document.createElement('span')
-  author.textContent = role === 'assistant' ? 'Pi' : 'You'
+  author.textContent = authorLabel
   const body = document.createElement('p')
   body.textContent = text
   article.append(author, body)
   chatLog.append(article)
   chatLog.scrollTop = chatLog.scrollHeight
-  return body
 }
 
-function syncChatControls() {
-  const { status } = chatSession.getState()
-  const inFlight = isChatInFlight(status)
-  const retryable = status === 'failed' || status === 'cancelled'
-  chatForm.setAttribute('aria-busy', String(inFlight))
-  experience.dataset.chatState = status
-  chatActions.hidden = !inFlight && !retryable
-  chatSubmit.disabled = inFlight
-  stopButton.hidden = !inFlight
-  stopButton.disabled = status !== 'busy'
-  retryButton.hidden = !retryable
-  retryButton.disabled = inFlight
+function syncStage(stage) {
+  const stageIndex = STAGES.indexOf(stage)
+  experience.dataset.encounterStage = stage
+  document.querySelectorAll('#stage-track li').forEach((item) => {
+    const itemIndex = STAGES.indexOf(item.dataset.stage)
+    const isCurrent = itemIndex === stageIndex
+    item.classList.toggle('is-current', isCurrent)
+    item.classList.toggle('is-complete', itemIndex < stageIndex)
+    if (isCurrent) item.setAttribute('aria-current', 'step')
+    else item.removeAttribute('aria-current')
+  })
+
+  const copy = STAGE_COPY[stage]
+  inputLabel.textContent = copy.label
+  chatInput.placeholder = copy.placeholder
+  formNote.textContent = copy.note
 }
 
-function finishAssistantUi() {
-  activeAssistantText?.closest('.chat-message')?.classList.remove('is-typing')
-  activeAssistantText = null
-  syncChatControls()
+function syncPresentation(state) {
+  const presentation = presentationForEncounterState({
+    ...state,
+    pattern: experience.dataset.forestPattern,
+    atmosphere: experience.dataset.forestAtmosphere,
+    discovery: experience.dataset.discovery,
+  }, { lightOffered: guideState.getState().lightOffered })
+  guide.setAction(presentation.action)
+  experience.dataset.consequence = presentation.forest.consequence
+  syncGuideActionTarget(state)
+  return presentation
 }
 
-function failCurrentResponse(message, errorKind = 'provider') {
-  if (!chatSession.fail(message, errorKind)) return false
-  if (activeAssistantText) {
-    const article = activeAssistantText.closest('.chat-message')
-    article.classList.remove('is-typing')
-    article.classList.add('is-error')
-    article.querySelector('span').textContent = 'Pi status'
-    activeAssistantText.textContent = message
-  }
-  finishAssistantUi()
-  formNote.textContent = withDisclaimer(
-    errorKind === 'network'
-      ? 'Network failure interrupted Pi. Reconnect, then retry the saved message.'
-      : 'Pi or its provider could not complete the response. Retry the saved message.',
-  )
-  return true
+function revealDiscovery(discovery) {
+  experience.dataset.discovery = discovery.id
+  discoveryKind.textContent = discovery.kind === 'character'
+    ? 'CHARACTER DISCOVERED'
+    : 'FOREST PHENOMENON'
+  discoveryName.textContent = discovery.name
+  discoveryText.textContent = discovery.text
+  discoveryCard.hidden = false
+  worldAction.disabled = false
 }
 
-function confirmCancellation() {
-  if (!chatSession.confirmCancelled()) return false
-  if (activeAssistantText) {
-    const article = activeAssistantText.closest('.chat-message')
-    article.classList.remove('is-typing')
-    article.classList.add('is-cancelled')
-    article.querySelector('span').textContent = 'Pi status'
-    if (!activeAssistantText.textContent || activeAssistantText.textContent === 'Stopping response…') {
-      activeAssistantText.textContent = 'Response stopped.'
-    }
-  }
-  finishAssistantUi()
-  formNote.textContent = withDisclaimer(
-    'Pi response cancelled. Retry the saved message when ready.',
-  )
-  return true
-}
+function applyWorldResponse(result) {
+  const state = encounter.getState()
+  syncStage(state.stage)
 
-function updateBridgeStatus(status, message) {
-  const previousStatus = bridgeState
-  bridgeState = status
-  bridgeOnline = status === 'online'
-  bridgeDot.dataset.status = status
-  bridgeStatus.textContent = BRIDGE_LABELS[status] ?? 'Pi offline'
-  reconnectButton.hidden = localOnly || status === 'online' || status === 'connecting'
-
-  if (status === 'local-only') {
-    formNote.textContent = 'Visual readings are interpretive, not diagnostic.'
-    return
+  if (result.world) {
+    experience.dataset.forestPattern = result.world.pattern
+    experience.dataset.forestMotion = result.world.motion
+    experience.dataset.forestShape = result.world.shape
+    experience.dataset.forestAtmosphere = result.world.atmosphere
+    experience.dataset.worldVisual = result.world.visual
+    worldEvent.dataset.pattern = result.world.pattern
+    worldEvent.querySelector('span b').textContent = `· ${result.world.pattern.replaceAll('-', ' ').toUpperCase()}`
+    worldEvent.querySelector('p').textContent = result.world.text
+    applyVisualState(result.world, result.progress)
+    forest.pulse()
   }
 
-  if (
-    !bridgeOnline
-    && ['busy', 'cancelling'].includes(chatSession.getState().status)
-  ) {
-    failCurrentResponse(
-      message || 'Pi disconnected before completing the response.',
-      'network',
-    )
-    return
+  if (result.type === 'guided-question') {
+    emotionCopy.textContent = state.stage === 'question-one'
+      ? 'The forest answers with a pattern, not a verdict.'
+      : 'The first answer settles into the path. Alone asks once more.'
+    fieldTransition.textContent = state.stage === 'question-one'
+      ? 'The environment has shifted.'
+      : 'The pattern gathers around your answer.'
   }
 
-  const chatStatus = chatSession.getState().status
-  if (chatStatus === 'busy' || chatStatus === 'cancelling') return
-  if (bridgeOnline && (chatStatus === 'failed' || chatStatus === 'cancelled')) {
-    formNote.textContent = withDisclaimer('Pi is online. Retry the saved message when ready.')
-    return
-  }
-  if (bridgeOnline) {
-    formNote.textContent = ['offline', 'network-error', 'reconnecting'].includes(previousStatus)
-      ? withDisclaimer('Pi reconnected.')
-      : 'Visual readings are interpretive, not diagnostic.'
-    return
-  }
-  formNote.textContent = withDisclaimer(
-    message || 'Pi is unavailable; the local emotion field still works.',
-  )
-}
-
-function announceCompletedResponse(message) {
-  completionAnnouncer.announce(message)
-}
-
-function handlePiMessage(message) {
-  if (message.type === 'bridge_status') {
-    updateBridgeStatus(message.status, message.message)
-    return
+  if (result.type === 'discovery') {
+    emotionCopy.textContent = 'Something distinct has stepped out of the pattern.'
+    fieldTransition.textContent = `${result.discovery.name} has been discovered.`
+    revealDiscovery(result.discovery)
   }
 
-  if (message.type === 'assistant_delta') {
-    if (chatSession.getState().status !== 'busy') return
-    chatSession.append(message.delta)
-    if (!activeAssistantText) {
-      activeAssistantText = appendChatMessage('assistant')
-      activeAssistantText.closest('.chat-message').classList.add('is-typing')
-    }
-    const textNode = activeAssistantText.firstChild
-      ?? activeAssistantText.appendChild(document.createTextNode(''))
-    textNode.appendData(message.delta)
-    chatLog.scrollTop = chatLog.scrollHeight
-    return
+  if (result.type === 'ending') {
+    emotionCopy.textContent = 'The guide leaves the meaning with you.'
+    fieldTransition.textContent = 'The path closes behind you.'
+    discoveryKind.textContent = 'THE ENCOUNTER CLOSES'
+    discoveryName.textContent = 'A line of light remains'
+    const consequence = guideState.getEndingConsequence()
+    discoveryText.textContent = consequence || result.world.text
+    discoveryCard.hidden = false
+    worldAction.disabled = true
+    guide.setEnding()
   }
 
-  if (message.type === 'assistant_done') {
-    if (chatSession.getState().status === 'cancelling') {
-      confirmCancellation()
-      return
-    }
-    if (chatSession.getState().status !== 'busy') return
-    if (!chatSession.getState().response.trim()) {
-      if (!activeAssistantText) activeAssistantText = appendChatMessage('assistant')
-      failCurrentResponse('Pi returned no text. Retry the saved message.', 'provider')
-      return
-    }
-    const completion = chatSession.complete()
-    finishAssistantUi()
-    formNote.textContent = withDisclaimer('Pi response complete.')
-    if (completion) announceCompletedResponse(completion)
-    return
-  }
-
-  if (message.type === 'assistant_error') {
-    if (chatSession.getState().status === 'cancelling') {
-      confirmCancellation()
-      return
-    }
-    if (chatSession.getState().status !== 'busy') return
-    if (!activeAssistantText) activeAssistantText = appendChatMessage('assistant')
-    failCurrentResponse(message.message, 'provider')
-  }
-}
-
-const piChat = localOnly
-  ? null
-  : createPiChatClient({
-      url: bridgeConfig.url,
-      onMessage: handlePiMessage,
-      onStatus: updateBridgeStatus,
-    })
-if (localOnly) updateBridgeStatus('local-only')
-
-function dispatchPrompt(prompt) {
-  syncChatControls()
-  if (!bridgeOnline) {
-    chatSession.fail('Pi is offline.', 'network')
-    syncChatControls()
-    formNote.textContent = withDisclaimer(
-      'Field changed locally. Pi is offline; reconnect, then retry the saved message.',
-    )
-    return false
-  }
-
-  try {
-    piChat.send(prompt.message, prompt.id, prompt.visual)
-  } catch {
-    chatSession.fail('Pi connection failed.', 'network')
-    syncChatControls()
-    formNote.textContent = withDisclaimer(
-      'Field changed locally. Pi could not receive the message; reconnect and retry.',
-    )
-    return false
-  }
-
-  activeAssistantText = appendChatMessage('assistant')
-  activeAssistantText.closest('.chat-message').classList.add('is-typing')
-  formNote.textContent = withDisclaimer('Pi is responding. The local field has already changed.')
-  return true
+  syncPresentation(state)
 }
 
 chatForm.addEventListener('submit', (event) => {
   event.preventDefault()
   const message = chatInput.value.trim()
-  if (!message || isChatInFlight(chatSession.getState().status)) {
+  if (!message || encounter.getState().closed) {
     chatInput.focus()
     return
   }
 
-  const reading = analyzeEmotionMessage(message, currentVisualContext)
-  const prompt = {
-    id: nextMessageId(),
-    message,
-    visual: {
-      label: `${EMOTIONS[reading.dominant].label} blend`,
-      primary: reading.visual.primary,
-      accent: reading.visual.accent,
-    },
-  }
-
-  appendChatMessage('user', message)
+  const result = encounter.respond(message)
+  appendMessage('user', message, 'You')
   chatInput.value = ''
-  applyVisualState(reading.visual, reading.dominant, 'chat')
-  pulseField()
-  if (localOnly) {
-    formNote.textContent = 'Visual readings are interpretive, not diagnostic.'
-    syncChatControls()
-    return
+
+  appendMessage(
+    result.type === 'discovery' ? 'discovery' : 'guide',
+    result.text,
+    result.speaker ?? 'Forest',
+  )
+  applyWorldResponse(result)
+
+  if (result.type === 'ending') {
+    chatInput.disabled = true
+    chatSubmit.disabled = true
+    chatSubmit.querySelector('span').textContent = 'Complete'
+  } else {
+    chatInput.focus()
   }
-  chatSession.begin(prompt)
-  dispatchPrompt(prompt)
 })
 
-stopButton.addEventListener('click', () => {
-  piChat?.abort()
-  if (!chatSession.cancel()) return
-  if (activeAssistantText) {
-    const article = activeAssistantText.closest('.chat-message')
-    article.classList.remove('is-typing')
-    article.querySelector('span').textContent = 'Pi status'
-    activeAssistantText.textContent ||= 'Stopping response…'
-  }
-  syncChatControls()
-  formNote.textContent = withDisclaimer('Cancelling the Pi response…')
-})
-
-retryButton.addEventListener('click', () => {
-  if (!bridgeOnline) {
-    formNote.textContent = withDisclaimer(
-      'Pi is offline. Reconnect before retrying the saved message.',
-    )
-    reconnectButton.focus()
-    return
-  }
-  const prompt = chatSession.retry(nextMessageId())
-  if (!prompt) return
-  dispatchPrompt(prompt)
-})
-
-reconnectButton.addEventListener('click', () => {
-  piChat?.reconnect()
-})
 chatInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
@@ -516,35 +419,138 @@ chatInput.addEventListener('keydown', (event) => {
   }
 })
 
-const handleResize = liquid.scheduleResize
-const handleVisibilityChange = () => liquid.setHidden(document.hidden)
-const sceneObserver = new ResizeObserver(liquid.scheduleResize)
+worldAction.addEventListener('click', offerLight)
+guideActionTarget.addEventListener('click', offerLight)
+document.addEventListener('keydown', (event) => {
+  if (event.key.toLowerCase() === 'l' && !event.repeat && document.activeElement !== chatInput && syncGuideActionTarget()) offerLight()
+})
+
+const handleResize = forest.scheduleResize
+const handleVisibilityChange = () => forest.setHidden(document.hidden)
+const sceneObserver = new ResizeObserver(forest.scheduleResize)
 
 function shutdown() {
   sceneObserver.disconnect()
   removeEventListener('resize', handleResize)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
-  piChat?.close()
-  liquid.destroy()
+  forest.destroy()
+  guide.destroy()
 }
 
 addEventListener('beforeunload', shutdown, { once: true })
 addEventListener('resize', handleResize, { passive: true })
 sceneObserver.observe(sceneWrap)
 document.addEventListener('visibilitychange', handleVisibilityChange)
-setCssPalette(EMOTIONS.wonder)
-syncChatControls()
+setCssPalette(OPENING_VISUAL)
+syncStage('story')
+
+function resetTranscript() {
+  chatLog.replaceChildren()
+  appendMessage('guide', opening.text, opening.speaker)
+}
+
+function resetInterface() {
+  experience.dataset.emotion = 'wonder'
+  experience.dataset.encounterStage = 'story'
+  experience.dataset.forestPattern = 'opening'
+  experience.dataset.forestMotion = 'breathe'
+  experience.dataset.forestShape = 'open'
+  experience.dataset.forestAtmosphere = 'moonlit-mist'
+  delete experience.dataset.discovery
+  delete experience.dataset.consequence
+  delete experience.dataset.worldVisual
+
+  syncStage('story')
+  syncPresentation(encounter.getState())
+  emotionCopy.textContent = 'Alone walks beside you as a guide. It will not tell you what you feel.'
+  fieldTransition.textContent = 'The path is waiting.'
+  worldEvent.dataset.pattern = 'opening'
+  worldEvent.querySelector('span b').textContent = '· OPENING'
+  worldEvent.querySelector('p').textContent = 'Mist moves between roots that have not chosen where to grow.'
+  discoveryCard.hidden = true
+  discoveryKind.textContent = 'A PRESENCE IN THE FOREST'
+  discoveryName.textContent = 'The Watcher'
+  discoveryText.textContent = ''
+  worldAction.disabled = true
+  worldAction.classList.remove('is-complete')
+  worldAction.querySelector('b').textContent = 'Offer your light'
+  worldAction.querySelector('small').textContent = 'Press L · tap Alone · or choose here'
+  chatInput.disabled = false
+  chatInput.value = ''
+  chatSubmit.disabled = false
+  chatSubmit.querySelector('span').textContent = 'Continue'
+  worldActionStatus.textContent = ''
+  setCssPalette(OPENING_VISUAL)
+}
+
+const resetCoordinator = createForestResetCoordinator({
+  encounter,
+  guideState,
+  forestState: forest.worldState,
+  resetForest: () => forest.reset(),
+  resetGuide: () => guide.reset(),
+  resetTranscript,
+  resetInterface,
+})
+
+function resetEncounter() {
+  resetCoordinator.run()
+  announcement.textContent = 'The encounter has restarted. The forest returns to its opening state.'
+  chatInput.focus()
+  return true
+}
+
+resetControl.addEventListener('click', resetEncounter)
+
+function advanceToDiscovery() {
+  if (encounter.getState().stage !== 'story') return false
+  ;['Everyone went out without asking me', 'It made me wonder if I mattered', 'Keep the part where I stayed'].forEach((message) => {
+    const result = encounter.respond(message)
+    appendMessage('user', message, 'You')
+    appendMessage(result.type === 'discovery' ? 'discovery' : 'guide', result.text, result.speaker ?? 'Forest')
+    applyWorldResponse(result)
+  })
+  return true
+}
+
+function finishEncounter(message = 'Carry it with you.') {
+  if (encounter.getState().stage !== 'discovery') return false
+  const result = encounter.respond(message)
+  appendMessage('user', message, 'You')
+  appendMessage('guide', result.text, result.speaker ?? 'Forest')
+  applyWorldResponse(result)
+  chatInput.disabled = true
+  chatSubmit.disabled = true
+  return true
+}
 
 window.__emotionOrbit = {
   getState: () => ({
-    ...liquid.getState(),
+    ...forest.getState(),
     emotion: experience.dataset.emotion,
-    bridge: bridgeState,
-    bridgeMode: bridgeConfig.mode,
     webglCapability,
-    chat: chatSession.getState(),
+    encounter: encounter.getState(),
+    environment: {
+      pattern: experience.dataset.forestPattern,
+      motion: experience.dataset.forestMotion,
+      shape: experience.dataset.forestShape,
+      atmosphere: experience.dataset.forestAtmosphere ?? null,
+      discovery: experience.dataset.discovery ?? null,
+      consequence: guideState.getState().consequence,
+    },
+    guide: guide.getState(),
+    reset: resetCoordinator.getState(),
   }),
-  selectEmotion,
-  pulse: pulseField,
-  reconnect: () => piChat?.reconnect() ?? false,
+  pulse: () => forest.pulse(),
+  offerLight,
+  advanceToDiscovery,
+  finishEncounter,
+  reset: resetEncounter,
+}
+
+if (params.get('testState') === 'discovery') advanceToDiscovery()
+if (params.get('testState') === 'ending') {
+  advanceToDiscovery()
+  offerLight()
+  finishEncounter()
 }
